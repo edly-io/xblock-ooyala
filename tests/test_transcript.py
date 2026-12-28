@@ -124,9 +124,18 @@ class LoadTranscriptHandlerTest(unittest.TestCase):
 
     def setUp(self):
         self.block = OoyalaPlayerBlock(
-            MockRuntime(), DictFieldData({'api_key_3play': 'the-key'}),
+            MockRuntime(), DictFieldData({'api_key_3play': 'the-key', 'content_id': 'own_video'}),
             ScopeIds('user', 'ooyala-player', 'def_id', 'usage_id'),
         )
+        # The 3Play listing of the block's video, as the player renders it.
+        listing = mock.patch.object(
+            Transcript, '_get_transcripts', side_effect=lambda *args: [{'id': 1, 'language_id': 1}]
+        )
+        self.get_listing = listing.start()
+        self.addCleanup(listing.stop)
+        languages = mock.patch.object(Transcript, 'get_language_details', return_value={})
+        languages.start()
+        self.addCleanup(languages.stop)
 
     def call_handler(self, payload):
         request = Request.blank('/', method='POST', body=json.dumps(payload).encode('utf-8'))
@@ -134,17 +143,55 @@ class LoadTranscriptHandlerTest(unittest.TestCase):
         return json.loads(response.body.decode('utf-8'))
 
     @mock.patch('ooyala_player.transcript.requests.get')
-    def test_injected_video_id_is_refused(self, get):
-        result = self.call_handler({'threeplay_id': 1, 'video_id': '1/transcripts?apikey=x&'})
+    def test_browser_video_id_is_ignored(self, get):
+        get.return_value = threeplay_response()
 
-        self.assertEqual(result, {'content': ''})
-        get.assert_not_called()
+        for video_id in ['other_video', '1/transcripts?apikey=x&', None]:
+            with self.subTest(video_id=video_id):
+                result = self.call_handler({'threeplay_id': 1, 'video_id': video_id})
+
+                self.assertEqual(result, {'content': '<p>Hello</p>'})
+                self.assertEqual(get.call_args[0][0], TRANSCRIPT_URL.format('own_video'))
 
     @mock.patch('ooyala_player.transcript.requests.get')
     def test_valid_ids_return_content(self, get):
         get.return_value = threeplay_response()
 
-        result = self.call_handler({'threeplay_id': 1, 'video_id': 'video1'})
+        result = self.call_handler({'threeplay_id': 1})
 
         self.assertEqual(result, {'content': '<p>Hello</p>'})
+        self.assertEqual(get.call_args[0][0], TRANSCRIPT_URL.format('own_video'))
         self.assertEqual(get.call_args[1]['timeout'], THREEPLAY_TIMEOUT)
+
+    @mock.patch('ooyala_player.transcript.requests.get')
+    def test_invalid_threeplay_id_is_refused(self, get):
+        result = self.call_handler({'threeplay_id': '1&apikey=x'})
+
+        self.assertEqual(result, {'content': ''})
+        get.assert_not_called()
+        self.get_listing.assert_not_called()
+
+    @mock.patch('ooyala_player.transcript.requests.get')
+    def test_listed_id_sent_as_string_is_accepted(self, get):
+        get.return_value = threeplay_response()
+
+        self.assertEqual(self.call_handler({'threeplay_id': '1'}), {'content': '<p>Hello</p>'})
+        self.assertEqual(self.get_listing.call_args[0][0], 'own_video')
+
+    @mock.patch('ooyala_player.ooyala_player.logger')
+    @mock.patch('ooyala_player.transcript.requests.get')
+    def test_id_not_in_the_videos_listing_is_refused(self, get, logger):
+        result = self.call_handler({'threeplay_id': 2})
+
+        self.assertEqual(result, {'content': ''})
+        get.assert_not_called()
+        logger.warning.assert_called_once_with(
+            'Not loading 3Play transcript %s on %s: not listed for its video', '2', 'usage_id'
+        )
+
+    @mock.patch('ooyala_player.transcript.requests.get')
+    def test_empty_listing_refuses_every_id(self, get):
+        self.get_listing.side_effect = lambda *args: []
+
+        self.assertEqual(self.call_handler({'threeplay_id': 1}), {'content': ''})
+        get.assert_not_called()

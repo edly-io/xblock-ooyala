@@ -100,6 +100,14 @@ class Transcript:
 
         return transcripts
 
+    def listed_transcript_ids(self):
+        """
+        Return the ids (as strings) of the transcripts in this video's 3Play listing, the ones the player offers.
+        """
+        if not isinstance(self.transcripts, list):
+            return set()
+        return {str(t.get('id')) for t in self.transcripts if isinstance(t, dict) and t.get('id') is not None}
+
     def get_language_details(self, lang_id=None):
         """
         Fetch the language details against language id from available languages
