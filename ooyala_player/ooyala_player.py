@@ -278,7 +278,7 @@ class OoyalaPlayerBlock(OoyalaPlayerMixin, StudioEditableXBlockMixin, XBlock):
     @XBlock.json_handler
     def load_transcript(self, data, suffix=''):
         """
-        Store user's cc language selection
+        Return the HTML of the 3Play transcript ``threeplay_id`` of ``video_id``; content is '' if it can't be loaded.
         """
         threeplay_id = data.get('threeplay_id')
         video_id = data.get('video_id')

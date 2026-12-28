@@ -1,4 +1,6 @@
 import logging
+import re
+from urllib.parse import quote
 
 import requests
 from django.core.cache import cache
@@ -10,8 +12,7 @@ from .brightcove_player import get_brightcove_video_detail
 loader = ResourceLoader(__name__)
 
 TRANSCRIPTS_API = "https://api.3playmedia.com/files/{video_id}/transcripts?apikey={api_key_3play}&usevideoid=1"
-TRANSCRIPT_CONTENT_API = "https://api.3playmedia.com/files/{video_id}/transcript.html?" \
-                         "apikey={api_key_3play}&usevideoid=1&threeplay_transcript_id={threeplay_id}"
+TRANSCRIPT_CONTENT_API = "https://api.3playmedia.com/files/{video_id}/transcript.html"
 LANGUAGE_API = "https://api.3playmedia.com/caption_imports/available_languages?apikey={api_key_3play}"
 
 MINUTE = (60 * 1)
@@ -21,6 +22,10 @@ TRANSCRIPTS_CACHE_EXPIRY = 1 * HOUR
 LANGUAGE_LIST_CACHE_EXPIRY = 24 * HOUR
 
 RTL_LANGUAGES = ['Arabic']
+
+# Video and transcript ids sent by the browser to load_transcript must match this before they reach 3Play.
+THREEPLAY_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+THREEPLAY_TIMEOUT = (3, 5)  # (connect, read) seconds
 
 # Enable transcript download
 TRANSCRIPT_DOWNLOAD_OPTION = False
@@ -133,19 +138,30 @@ class Transcript:
 
     @staticmethod
     def get_transcript_by_threeplay_id(api_key, threeplay_id, video_id):
-        transcript_content = ''
-        api_endpoint = TRANSCRIPT_CONTENT_API.format(
-            video_id=video_id,
-            api_key_3play=api_key,
-            threeplay_id=threeplay_id
-        )
+        """
+        Return the HTML of 3Play transcript ``threeplay_id`` of ``video_id``, or '' if it can't be loaded.
+
+        Never raises: ids that don't match THREEPLAY_ID_RE are not sent, and a network error, timeout or
+        non-2xx response is logged (transcript id and error type only, never the URL with the API key).
+        """
+        threeplay_id = clean_threeplay_id(threeplay_id)
+        video_id = clean_threeplay_id(video_id)
+        if threeplay_id is None or video_id is None:
+            logger.warning('Not loading 3Play transcript: invalid transcript or video id')
+            return ''
+
+        api_endpoint = TRANSCRIPT_CONTENT_API.format(video_id=quote(video_id, safe=''))
+        params = {'apikey': api_key, 'usevideoid': 1, 'threeplay_transcript_id': threeplay_id}
 
         try:
-            transcript_content = requests.get(api_endpoint).content.decode("utf-8")
-        except Exception as e:
-            logger.error('Failed to load transcript content for transcript {}. Error {}'.format(threeplay_id, e))
-
-        return transcript_content
+            response = requests.get(api_endpoint, params=params, timeout=THREEPLAY_TIMEOUT)
+            response.raise_for_status()
+            return response.content.decode("utf-8")
+        except (requests.RequestException, UnicodeDecodeError) as e:
+            logger.error('Failed to load transcript content for transcript {}. Error {}'.format(
+                threeplay_id, type(e).__name__
+            ))
+        return ''
 
     def render(self, i18n_service=None):
         """
@@ -157,3 +173,13 @@ class Transcript:
             },
             i18n_service=i18n_service
         )
+
+
+def clean_threeplay_id(value):
+    """
+    Return ``value`` as a string if it is a valid 3Play/video id (ints allowed, the JS may send numbers), else None.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    value = str(value)
+    return value if THREEPLAY_ID_RE.fullmatch(value) else None
