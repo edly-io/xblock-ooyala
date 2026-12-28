@@ -11,9 +11,9 @@ from .brightcove_player import get_brightcove_video_detail
 
 loader = ResourceLoader(__name__)
 
-TRANSCRIPTS_API = "https://api.3playmedia.com/files/{video_id}/transcripts?apikey={api_key_3play}&usevideoid=1"
+TRANSCRIPTS_API = "https://api.3playmedia.com/files/{video_id}/transcripts"
 TRANSCRIPT_CONTENT_API = "https://api.3playmedia.com/files/{video_id}/transcript.html"
-LANGUAGE_API = "https://api.3playmedia.com/caption_imports/available_languages?apikey={api_key_3play}"
+LANGUAGE_API = "https://api.3playmedia.com/caption_imports/available_languages"
 
 MINUTE = (60 * 1)
 HOUR = (60 * MINUTE)
@@ -25,7 +25,7 @@ RTL_LANGUAGES = ['Arabic']
 
 # Video and transcript ids sent by the browser to load_transcript must match this before they reach 3Play.
 THREEPLAY_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
-THREEPLAY_TIMEOUT = (3, 5)  # (connect, read) seconds
+THREEPLAY_TIMEOUT = (3, 5)  # (connect, read) seconds, for every 3Play request
 
 # Enable transcript download
 TRANSCRIPT_DOWNLOAD_OPTION = False
@@ -67,18 +67,19 @@ class Transcript:
     def _get_transcripts(self, video_id, video_type):
         from .ooyala_player import VideoType
 
-        api_endpoint = TRANSCRIPTS_API.format(
-            video_id=self.video_id,
-            api_key_3play=self.threeplay_api_key
-        )
+        api_endpoint = TRANSCRIPTS_API.format(video_id=quote(str(self.video_id), safe=''))
+        params = {'apikey': self.threeplay_api_key, 'usevideoid': 1}
         cache_key = '{}_3play_transcripts'.format(video_id)
         transcripts = cache.get(cache_key)
 
         if transcripts is None:
             try:
-                transcripts = requests.get(api_endpoint).json()
+                transcripts = requests.get(api_endpoint, params=params, timeout=THREEPLAY_TIMEOUT).json()
             except Exception as e:
-                logger.error('Failed to load 3Play transcripts for video {}. Error {}'.format(video_id, e))
+                # Only the type: requests' error messages contain the URL, query string (apikey) included.
+                logger.error('Failed to load 3Play transcripts for video {}. Error {}'.format(
+                    video_id, type(e).__name__
+                ))
                 transcripts = []
             else:
                 if type(transcripts) == dict and 'iserror' in transcripts:
@@ -103,17 +104,16 @@ class Transcript:
         """
         Fetch the language details against language id from available languages
         """
-        language_api_endpoint = LANGUAGE_API.format(
-            api_key_3play=self.threeplay_api_key
-        )
         cache_key = '3play_lang_details'
         lang_details = cache.get(cache_key)
 
         if lang_details is None:
             try:
-                response = requests.get(language_api_endpoint).json()
+                response = requests.get(
+                    LANGUAGE_API, params={'apikey': self.threeplay_api_key}, timeout=THREEPLAY_TIMEOUT
+                ).json()
             except Exception as e:
-                logger.error('Failed to load 3Play languages list. Error {}'.format(e))
+                logger.error('Failed to load 3Play languages list. Error {}'.format(type(e).__name__))
                 lang_details = {}
             else:
                 lang_details = {

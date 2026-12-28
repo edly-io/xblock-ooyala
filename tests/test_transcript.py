@@ -1,4 +1,4 @@
-"""Regression tests for the 3Play transcript fetch behind the learner-callable load_transcript handler."""
+"""Regression tests for the 3Play and Brightcove fetches: ids, timeouts and no API key in logs."""
 import json
 import unittest
 
@@ -8,6 +8,7 @@ from webob import Request
 from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
 
+from ooyala_player.brightcove_player import BRIGHTCOVE_TIMEOUT, get_brightcove_video_detail
 from ooyala_player.ooyala_player import OoyalaPlayerBlock
 from ooyala_player.transcript import THREEPLAY_TIMEOUT, Transcript
 
@@ -66,6 +67,57 @@ class GetTranscriptByThreeplayIdTest(unittest.TestCase):
     def test_undecodable_body_returns_empty(self, get):
         get.return_value = threeplay_response(content=b'\xff\xfe\xfa')
         self.assertEqual(Transcript.get_transcript_by_threeplay_id('key', '123', 'video1'), '')
+
+
+@mock.patch('ooyala_player.transcript.cache')
+@mock.patch('ooyala_player.transcript.requests.get')
+class RenderPathFetchTest(unittest.TestCase):
+    """The transcript list and language fetches run on every student_view render."""
+
+    def make_transcript(self):
+        return Transcript('the-key', 'video1', 'en', 'policy', 'account', 'ooyala')
+
+    def test_key_goes_in_params_with_timeout(self, get, cache):
+        cache.get.return_value = None
+        languages = [{'language_id': 1, 'full_name': 'English', 'brightcove_code': 'en'}]
+        get.return_value.json.side_effect = [[{'language_id': 1}], languages]
+
+        self.make_transcript()
+
+        self.assertEqual(get.call_args_list, [
+            mock.call(
+                'https://api.3playmedia.com/files/video1/transcripts',
+                params={'apikey': 'the-key', 'usevideoid': 1}, timeout=THREEPLAY_TIMEOUT,
+            ),
+            mock.call(
+                'https://api.3playmedia.com/caption_imports/available_languages',
+                params={'apikey': 'the-key'}, timeout=THREEPLAY_TIMEOUT,
+            ),
+        ])
+
+    def test_request_errors_log_no_key(self, get, cache):
+        cache.get.side_effect = [None, None]
+        get.side_effect = requests.ConnectionError('failed for url: /files/video1/transcripts?apikey=the-key')
+
+        with mock.patch('ooyala_player.transcript.logger') as logger:
+            transcript = self.make_transcript()
+            self.assertEqual(transcript.transcripts, [])
+            transcript.get_language_details()
+
+        self.assertEqual(logger.error.call_count, 2)
+        logged = str(logger.error.call_args_list)
+        self.assertIn('ConnectionError', logged)
+        self.assertNotIn('the-key', logged)
+
+
+@mock.patch('ooyala_player.brightcove_player.urllib.request.urlopen')
+class BrightcoveDetailTest(unittest.TestCase):
+
+    def test_urlopen_has_timeout(self, urlopen):
+        urlopen.return_value.read.return_value = b'{"reference_id": "ref1"}'
+
+        self.assertEqual(get_brightcove_video_detail('123', 'policy', 'account'), {'reference_id': 'ref1'})
+        self.assertEqual(urlopen.call_args[1]['timeout'], BRIGHTCOVE_TIMEOUT)
 
 
 class LoadTranscriptHandlerTest(unittest.TestCase):

@@ -12,6 +12,7 @@ from xblock.fragment import Fragment
 from .utils import render_template
 
 PLAYBACK_API_ENDPOINT = 'https://edge.api.brightcove.com/playback/v1/accounts/{account_id}/videos/{video_id}'
+BRIGHTCOVE_TIMEOUT = 5  # seconds; this runs while the LMS renders the block
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def get_brightcove_video_detail(bcove_id, bcove_policy, bcove_account):
     request = urllib.request.Request(api_endpoint, headers={"BCOV-Policy": bcove_policy})
 
     try:
-        response = urllib.request.urlopen(request).read()
+        response = urllib.request.urlopen(request, timeout=BRIGHTCOVE_TIMEOUT).read()
         video_data = json.loads(response.decode('utf-8'))
     except Exception as e:
         logger.warning('Brightcove video details retrieval failed for video ID: `{}` with exception {}'
