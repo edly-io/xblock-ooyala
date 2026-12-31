@@ -2,6 +2,7 @@
 #
 
 # Imports ###########################################################
+import logging
 from uuid import uuid4
 
 from django.conf import settings
@@ -17,10 +18,12 @@ from xblock.fields import Boolean, Scope, String
 from xblockutils.studio_editable import StudioEditableXBlockMixin
 
 from .brightcove_player import BrightcovePlayerMixin
-from .transcript import Transcript
+from .transcript import Transcript, clean_threeplay_id
 from .utils import I18NService, _
 
 # Globals ###########################################################
+logger = logging.getLogger(__name__)
+
 COMPLETION_VIDEO_COMPLETE_PERCENTAGE = getattr(settings, 'COMPLETION_VIDEO_COMPLETE_PERCENTAGE', 1.0)
 
 # Classes ###########################################################
@@ -278,20 +281,35 @@ class OoyalaPlayerBlock(OoyalaPlayerMixin, StudioEditableXBlockMixin, XBlock):
     @XBlock.json_handler
     def load_transcript(self, data, suffix=''):
         """
-        Store user's cc language selection
-        """
-        threeplay_id = data.get('threeplay_id')
-        video_id = data.get('video_id')
-        content = ''
+        Return the HTML of the 3Play transcript ``threeplay_id`` of this block's video; content is '' if it can't be
+        loaded.
 
-        if threeplay_id:
-            content = Transcript.get_transcript_by_threeplay_id(
+        The video is always ``self.content_id``, and ``threeplay_id`` must be one of the transcripts in that video's
+        3Play listing (the ones the player shows); any other id gets '' without a request for its content. A
+        ``video_id`` sent by the browser is ignored. So a learner can't use the server's 3Play key to read
+        transcripts of other videos.
+        """
+        requested_id = data.get('threeplay_id')
+        if not requested_id:
+            return {'content': ''}
+
+        threeplay_id = clean_threeplay_id(requested_id)
+        if threeplay_id is None:
+            logger.warning('Not loading 3Play transcript on %s: invalid transcript id', self.scope_ids.usage_id)
+            return {'content': ''}
+        if threeplay_id not in self.transcript.listed_transcript_ids():
+            logger.warning(
+                'Not loading 3Play transcript %s on %s: not listed for its video', threeplay_id, self.scope_ids.usage_id
+            )
+            return {'content': ''}
+
+        return {
+            'content': Transcript.get_transcript_by_threeplay_id(
                 api_key=self.get_attribute_or_default('api_key_3play'),
                 threeplay_id=threeplay_id,
-                video_id=video_id,
+                video_id=self.content_id,
             )
-
-        return {'content': content}
+        }
 
     @staticmethod
     def workbench_scenarios():

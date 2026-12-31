@@ -143,7 +143,7 @@ function BrightcovePlayerXblock(runtime, element) {
 
                 $.ajax({
                     type: "POST",
-                    data: JSON.stringify({'threeplay_id': threeplayId, 'video_id': this.data.videoId}),
+                    data: JSON.stringify({'threeplay_id': threeplayId}),
                     url: transcriptUrl,
                     context: this,
                     success: function (data) {

@@ -1,4 +1,6 @@
 import logging
+import re
+from urllib.parse import quote
 
 import requests
 from django.core.cache import cache
@@ -9,10 +11,9 @@ from .brightcove_player import get_brightcove_video_detail
 
 loader = ResourceLoader(__name__)
 
-TRANSCRIPTS_API = "https://api.3playmedia.com/files/{video_id}/transcripts?apikey={api_key_3play}&usevideoid=1"
-TRANSCRIPT_CONTENT_API = "https://api.3playmedia.com/files/{video_id}/transcript.html?" \
-                         "apikey={api_key_3play}&usevideoid=1&threeplay_transcript_id={threeplay_id}"
-LANGUAGE_API = "https://api.3playmedia.com/caption_imports/available_languages?apikey={api_key_3play}"
+TRANSCRIPTS_API = "https://api.3playmedia.com/files/{video_id}/transcripts"
+TRANSCRIPT_CONTENT_API = "https://api.3playmedia.com/files/{video_id}/transcript.html"
+LANGUAGE_API = "https://api.3playmedia.com/caption_imports/available_languages"
 
 MINUTE = (60 * 1)
 HOUR = (60 * MINUTE)
@@ -21,6 +22,10 @@ TRANSCRIPTS_CACHE_EXPIRY = 1 * HOUR
 LANGUAGE_LIST_CACHE_EXPIRY = 24 * HOUR
 
 RTL_LANGUAGES = ['Arabic']
+
+# Video and transcript ids sent by the browser to load_transcript must match this before they reach 3Play.
+THREEPLAY_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+THREEPLAY_TIMEOUT = (3, 5)  # (connect, read) seconds, for every 3Play request
 
 # Enable transcript download
 TRANSCRIPT_DOWNLOAD_OPTION = False
@@ -62,18 +67,19 @@ class Transcript:
     def _get_transcripts(self, video_id, video_type):
         from .ooyala_player import VideoType
 
-        api_endpoint = TRANSCRIPTS_API.format(
-            video_id=self.video_id,
-            api_key_3play=self.threeplay_api_key
-        )
+        api_endpoint = TRANSCRIPTS_API.format(video_id=quote(str(self.video_id), safe=''))
+        params = {'apikey': self.threeplay_api_key, 'usevideoid': 1}
         cache_key = '{}_3play_transcripts'.format(video_id)
         transcripts = cache.get(cache_key)
 
         if transcripts is None:
             try:
-                transcripts = requests.get(api_endpoint).json()
+                transcripts = requests.get(api_endpoint, params=params, timeout=THREEPLAY_TIMEOUT).json()
             except Exception as e:
-                logger.error('Failed to load 3Play transcripts for video {}. Error {}'.format(video_id, e))
+                # Only the type: requests' error messages contain the URL, query string (apikey) included.
+                logger.error('Failed to load 3Play transcripts for video {}. Error {}'.format(
+                    video_id, type(e).__name__
+                ))
                 transcripts = []
             else:
                 if type(transcripts) == dict and 'iserror' in transcripts:
@@ -94,21 +100,28 @@ class Transcript:
 
         return transcripts
 
+    def listed_transcript_ids(self):
+        """
+        Return the ids (as strings) of the transcripts in this video's 3Play listing, the ones the player offers.
+        """
+        if not isinstance(self.transcripts, list):
+            return set()
+        return {str(t.get('id')) for t in self.transcripts if isinstance(t, dict) and t.get('id') is not None}
+
     def get_language_details(self, lang_id=None):
         """
         Fetch the language details against language id from available languages
         """
-        language_api_endpoint = LANGUAGE_API.format(
-            api_key_3play=self.threeplay_api_key
-        )
         cache_key = '3play_lang_details'
         lang_details = cache.get(cache_key)
 
         if lang_details is None:
             try:
-                response = requests.get(language_api_endpoint).json()
+                response = requests.get(
+                    LANGUAGE_API, params={'apikey': self.threeplay_api_key}, timeout=THREEPLAY_TIMEOUT
+                ).json()
             except Exception as e:
-                logger.error('Failed to load 3Play languages list. Error {}'.format(e))
+                logger.error('Failed to load 3Play languages list. Error {}'.format(type(e).__name__))
                 lang_details = {}
             else:
                 lang_details = {
@@ -133,19 +146,30 @@ class Transcript:
 
     @staticmethod
     def get_transcript_by_threeplay_id(api_key, threeplay_id, video_id):
-        transcript_content = ''
-        api_endpoint = TRANSCRIPT_CONTENT_API.format(
-            video_id=video_id,
-            api_key_3play=api_key,
-            threeplay_id=threeplay_id
-        )
+        """
+        Return the HTML of 3Play transcript ``threeplay_id`` of ``video_id``, or '' if it can't be loaded.
+
+        Never raises: ids that don't match THREEPLAY_ID_RE are not sent, and a network error, timeout or
+        non-2xx response is logged (transcript id and error type only, never the URL with the API key).
+        """
+        threeplay_id = clean_threeplay_id(threeplay_id)
+        video_id = clean_threeplay_id(video_id)
+        if threeplay_id is None or video_id is None:
+            logger.warning('Not loading 3Play transcript: invalid transcript or video id')
+            return ''
+
+        api_endpoint = TRANSCRIPT_CONTENT_API.format(video_id=quote(video_id, safe=''))
+        params = {'apikey': api_key, 'usevideoid': 1, 'threeplay_transcript_id': threeplay_id}
 
         try:
-            transcript_content = requests.get(api_endpoint).content.decode("utf-8")
-        except Exception as e:
-            logger.error('Failed to load transcript content for transcript {}. Error {}'.format(threeplay_id, e))
-
-        return transcript_content
+            response = requests.get(api_endpoint, params=params, timeout=THREEPLAY_TIMEOUT)
+            response.raise_for_status()
+            return response.content.decode("utf-8")
+        except (requests.RequestException, UnicodeDecodeError) as e:
+            logger.error('Failed to load transcript content for transcript {}. Error {}'.format(
+                threeplay_id, type(e).__name__
+            ))
+        return ''
 
     def render(self, i18n_service=None):
         """
@@ -157,3 +181,13 @@ class Transcript:
             },
             i18n_service=i18n_service
         )
+
+
+def clean_threeplay_id(value):
+    """
+    Return ``value`` as a string if it is a valid 3Play/video id (ints allowed, the JS may send numbers), else None.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    value = str(value)
+    return value if THREEPLAY_ID_RE.fullmatch(value) else None
